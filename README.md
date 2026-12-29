@@ -2,6 +2,10 @@
 
 Tmux, Vim, Git, and a few shell commands. Nothing revolutionary.
 
+I stopped using bloated IDEs and moved my infrastructure engineering, observability, and AI-assisted development workflows entirely to the terminal.
+
+It genuinely improved my quality of life. My computer stopped being an obstacle between me and the work I wanted to do.
+
 This is not a framework, a development platform, or another productivity tool. It's just how I organize my terminal.
 
 I keep this repository primarily as a personal reference. If someone else finds it useful, even better.
