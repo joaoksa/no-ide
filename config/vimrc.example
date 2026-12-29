@@ -1,0 +1,19 @@
+" Optional. Review and merge into ~/.vimrc yourself.
+syntax on
+filetype plugin indent on
+set number
+set cursorline
+set ignorecase smartcase
+set incsearch hlsearch
+set wildmenu
+set splitbelow splitright
+set hidden
+
+" Uncomment if your terminal supports true color.
+" set termguicolors
+
+" Use ripgrep for :grep when available.
+if executable('rg')
+  set grepprg=rg\ --vimgrep\ --smart-case
+  set grepformat=%f:%l:%c:%m
+endif

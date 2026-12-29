@@ -1,0 +1,14 @@
+# Optional. Review and merge into ~/.tmux.conf yourself.
+# Keep the default prefix: Ctrl+b.
+set -g mouse off
+setw -g mode-keys vi
+set -g history-limit 50000
+
+# Navigate panes with Vim-style keys after the prefix.
+bind h select-pane -L
+bind j select-pane -D
+bind k select-pane -U
+bind l select-pane -R
+
+# Reload after editing.
+bind r source-file ~/.tmux.conf

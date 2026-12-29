@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'HELP'
+Usage: tmux-go [directory] [options]
+
+  --session NAME   Use a custom project session name
+  --panes 2|3      Create empty shells, ignoring project profile
+  --profile FILE   Explicitly use a trusted JSON profile for a new layout
+  --window NAME    Create a configured window in the current tmux session
+  -h, --help       Show this help
+
+Default: three empty shells, unless a matching personal project profile exists.
+Profiles: ${XDG_CONFIG_HOME:-$HOME/.config}/no-ide/projects/<session>.json
+Existing project sessions are reattached, not rebuilt.
+HELP
+}
+die() { printf '%s\n' "$*" >&2; exit 1; }
+valid_name() { [[ $1 =~ ^[a-zA-Z0-9_-]+$ ]]; }
+project_name() {
+    local name
+    name=$(basename "$1" | tr -c '[:alnum:]_-' '-' | sed 's/-$//')
+    printf '%s' "${name:-root}"
+}
+
+dir="" session_name="" window="" profile="" count=3 empty=false
+while (( $# )); do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --session|--panes|--profile|--window)
+            (( $# >= 2 )) && [[ -n $2 && $2 != --* ]] || die "Missing value for $1."
+            case "$1" in
+                --session) session_name=$2 ;;
+                --panes) count=$2; empty=true ;;
+                --profile) profile=$2 ;;
+                --window) window=$2 ;;
+            esac
+            shift 2 ;;
+        -*) die "Unknown option: $1" ;;
+        *) [[ -z $dir ]] || die "Specify only one directory."
+           dir=$1; shift ;;
+    esac
+done
+[[ $count == 2 || $count == 3 ]] || die "--panes must be 2 or 3."
+[[ -z $profile || $empty == false ]] || die "Choose --panes or --profile, not both."
+[[ -z $window || -z $session_name ]] || die "--window uses the current session; do not specify --session."
+[[ -z $window ]] || valid_name "$window" || die "Invalid window name."
+command -v tmux >/dev/null || die "tmux is required."
+
+if [[ -n $window ]]; then
+    [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] || die "--window must be used inside tmux."
+    session=$(tmux display-message -p -t "$TMUX_PANE" '#{session_id}')
+    name=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')
+    saved=$(tmux show-options -v -t "$session" @no-ide-root 2>/dev/null || true)
+    root=$(cd -- "${dir:-${saved:-.}}" && pwd -P)
+else
+    root=$(cd -- "${dir:-.}" && pwd -P)
+    name=${session_name:-no-ide-$(project_name "$root")}
+    valid_name "$name" || die "Use letters, numbers, underscores or hyphens for the session name."
+    if tmux has-session -t "=$name" 2>/dev/null; then
+        saved=$(tmux show-options -v -t "=$name" @no-ide-root 2>/dev/null || true)
+        [[ $saved == "$root" ]] || die "Session '$name' belongs to another workspace. Choose --session NAME."
+        if [[ $empty == true || -n $profile ]]; then
+            printf 'Session exists; keeping its current layout. Use --window inside it for a new layout.\n' >&2
+        fi
+        if [[ -n ${TMUX:-} ]]; then exec tmux switch-client -t "=$name"
+        else exec tmux attach-session -t "=$name"; fi
+    fi
+fi
+
+# No repository-controlled file is loaded automatically.
+# Automatic profiles live under the user's configuration directory.
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/no-ide/projects"
+if [[ $empty == false && -z $profile ]] && valid_name "$name"; then
+    candidate="$config_dir/$name.json"
+    if [[ -e $candidate || -L $candidate ]]; then profile=$candidate; fi
+fi
+layout=""
+if [[ -n $profile ]]; then
+    command -v jq >/dev/null || die "jq is required for JSON profiles."
+    [[ -f $profile && -r $profile ]] || die "Profile file not readable: $profile"
+    jq -e -s '
+        length == 1 and (.[0] |
+          type == "object" and (keys == ["directory", "panes"]) and
+          (.directory | type == "string" and startswith("/") and (contains("\u0000") | not)) and
+          (.panes | type == "array" and (length == 2 or length == 3) and
+            all(.[]; type == "array" and
+              all(.[]; type == "string" and (contains("\u0000") | not)) and
+              (length == 0 or (.[0] | length > 0)))))
+    ' "$profile" >/dev/null || die "Invalid profile file: $profile"
+    profile_root=$(jq -r '.directory' "$profile")
+    [[ $(cd -- "$profile_root" && pwd -P) == "$root" ]] ||
+        die "Profile directory does not match '$root': $profile"
+    layout=$(jq -c '.panes' "$profile")
+    count=$(jq 'length' <<< "$layout")
+fi
+
+if [[ -n $window ]]; then
+    left=$(tmux new-window -t "${session}:" -n "$window" -c "$root" -P -F '#{pane_id}')
+else
+    left=$(tmux new-session -d -s "$name" -n work -c "$root" -P -F '#{pane_id}')
+    tmux set-option -t "=$name" @no-ide-root "$root"
+fi
+right=$(tmux split-window -h -p 50 -t "$left" -c "$root" -P -F '#{pane_id}')
+panes=("$left" "$right")
+if [[ $count == 3 ]]; then
+    bottom=$(tmux split-window -v -p 50 -t "$right" -c "$root" -P -F '#{pane_id}')
+    panes+=("$bottom")
+fi
+
+if [[ -n $layout ]]; then
+    # Pass command arguments as data, never evaluate interpolated shell code.
+    for i in "${!panes[@]}"; do
+        [[ $(jq --argjson i "$i" '.[$i] | length' <<< "$layout") != 0 ]] || continue
+        encoded=$(jq -r --argjson i "$i" '.[$i] | tojson | @base64' <<< "$layout")
+        tmux respawn-pane -k -t "${panes[i]}" -c "$root" bash -c '
+            mapfile -d "" -t argv < <(jq -jn --arg p "$1" '"'"'$p | @base64d | fromjson | .[] | ., "\u0000"'"'"')
+            "${argv[@]}"
+            rc=$?
+            if (( rc )); then printf "\nProgram exited with status %s.\n" "$rc"; fi
+            exec "${SHELL:-/bin/bash}" -i
+        ' _ "$encoded"
+    done
+fi
+tmux select-pane -t "$left"
+
+if [[ -z $window ]]; then
+    if [[ -n ${TMUX:-} ]]; then exec tmux switch-client -t "=$name"
+    else exec tmux attach-session -t "=$name"; fi
+fi
